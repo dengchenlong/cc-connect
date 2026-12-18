@@ -174,3 +174,23 @@ func TestSyncNpmPackageVersion_UpdatesWhenDifferent(t *testing.T) {
 		t.Errorf("version = %v, want 1.0.0 (updated)", pkg["version"])
 	}
 }
+
+func TestPickStableRelease(t *testing.T) {
+	releases := []githubRelease{
+		{TagName: "v2.0.0-beta.1", Prerelease: true},
+		{TagName: "v1.9.0", Prerelease: false},
+		{TagName: "v1.8.0", Prerelease: false},
+	}
+	got := pickStableRelease(releases)
+	if got == nil || got.TagName != "v1.9.0" {
+		t.Fatalf("pickStableRelease = %+v, want v1.9.0", got)
+	}
+
+	// A repo whose releases are all pre-releases has no stable release.
+	if got := pickStableRelease([]githubRelease{{TagName: "v2.0.0-beta.1", Prerelease: true}}); got != nil {
+		t.Errorf("pickStableRelease = %+v, want nil", got)
+	}
+	if got := pickStableRelease(nil); got != nil {
+		t.Errorf("pickStableRelease(nil) = %+v, want nil", got)
+	}
+}

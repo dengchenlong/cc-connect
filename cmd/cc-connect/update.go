@@ -5,6 +5,7 @@ import (
 	"archive/zip"
 	"compress/gzip"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -24,7 +25,6 @@ const updateRepository = "dengchenlong/cc-connect"
 
 const (
 	githubRepo   = updateRepository
-	githubAPI    = "https://api.github.com/repos/" + githubRepo + "/releases/latest"
 	githubAllAPI = "https://api.github.com/repos/" + githubRepo + "/releases"
 	downloadBase = "https://github.com/" + githubRepo + "/releases/download"
 )
@@ -110,6 +110,10 @@ func runUpdate() {
 
 	release, err := fetchRelease(pre)
 	if err != nil {
+		if errors.Is(err, errNoStableRelease) {
+			fmt.Println("No stable release available yet. Try: cc-connect update --pre")
+			return
+		}
 		fmt.Fprintf(os.Stderr, "Error checking updates: %v\n", err)
 		os.Exit(1)
 	}
@@ -177,6 +181,9 @@ func runUpdate() {
 	fmt.Println("Restart cc-connect to use the new version.")
 }
 
+// errNoStableRelease is returned when the repository has only pre-releases.
+var errNoStableRelease = errors.New("no stable release found")
+
 // fetchRelease returns the latest release. If pre=true, includes pre-releases.
 func fetchRelease(pre bool) (*githubRelease, error) {
 	if pre {
@@ -215,45 +222,44 @@ func fetchLatestPreRelease() (*githubRelease, error) {
 }
 
 // fetchLatestStableRelease fetches the latest stable release (no pre-releases).
+// It lists releases and picks the newest non-prerelease one: /releases/latest
+// is unusable here because a repository whose releases are all pre-releases
+// answers 404 and redirects to /releases instead of /releases/tag/<tag>.
 func fetchLatestStableRelease() (*githubRelease, error) {
 	client := &http.Client{Timeout: 15 * time.Second}
-	req, _ := http.NewRequest("GET", githubAPI, nil)
+	req, _ := http.NewRequest("GET", githubAllAPI+"?per_page=30", nil)
 	req.Header.Set("Accept", "application/vnd.github.v3+json")
 
 	resp, err := client.Do(req)
-	if err == nil {
-		defer resp.Body.Close()
-		if resp.StatusCode == 200 {
-			var release githubRelease
-			if err := json.NewDecoder(resp.Body).Decode(&release); err == nil {
-				return &release, nil
-			}
-		}
-	}
-
-	// Fallback: follow redirect from /releases/latest to extract tag
-	latestURL := "https://github.com/" + githubRepo + "/releases/latest"
-	noRedirect := &http.Client{
-		Timeout: 15 * time.Second,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
-	resp2, err := noRedirect.Get(latestURL)
 	if err != nil {
 		return nil, fmt.Errorf("request failed: %w", err)
 	}
-	defer resp2.Body.Close()
+	defer resp.Body.Close()
 
-	loc := resp2.Header.Get("Location")
-	if loc == "" {
-		return nil, fmt.Errorf("no release found")
+	if resp.StatusCode != 200 {
+		return nil, fmt.Errorf("GitHub API returned HTTP %d", resp.StatusCode)
 	}
-	parts := strings.Split(loc, "/tag/")
-	if len(parts) != 2 {
-		return nil, fmt.Errorf("unexpected redirect: %s", loc)
+
+	var releases []githubRelease
+	if err := json.NewDecoder(resp.Body).Decode(&releases); err != nil {
+		return nil, fmt.Errorf("parse releases: %w", err)
 	}
-	return &githubRelease{TagName: parts[1], HTMLURL: loc}, nil
+
+	if r := pickStableRelease(releases); r != nil {
+		return r, nil
+	}
+	return nil, errNoStableRelease
+}
+
+// pickStableRelease returns the newest release that is not a pre-release.
+func pickStableRelease(releases []githubRelease) *githubRelease {
+	for i := range releases {
+		if releases[i].Prerelease || releases[i].TagName == "" {
+			continue
+		}
+		return &releases[i]
+	}
+	return nil
 }
 
 func binaryAssetName(tag string) string {

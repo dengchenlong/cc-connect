@@ -3384,6 +3384,46 @@ func TestCUJ_H5_WorkspaceSkillDiscoveryAndInvocation(t *testing.T) {
 	assertWorkspaceSkills(t, sent[len(sent)-1], "b", "a")
 }
 
+// User requests one image, then a ten-image gallery, then continues in another
+// topic. External Agent work is simulated by the same send-back API as the CLI.
+func TestCUJ_I6_ImageGallerySendBackKeepsTopicAndBatching(t *testing.T) {
+	p := &galleryTestPlatform{size: 5}
+	p.n = "test"
+	a := &cujAgent{}
+	e := NewEngine("test", a, []Platform{p}, filepath.Join(t.TempDir(), "sessions.json"), LangEnglish)
+	t.Cleanup(func() { _ = e.Stop() })
+	env := &cujEnv{t: t, engine: e, plat: &p.stubPlatformEngine, agent: a}
+	for i, step := range []struct {
+		key, ctx string
+		count    int
+	}{
+		{"test:one", "topic-one", 1}, {"test:one", "topic-one", 10}, {"test:two", "topic-two", 6},
+	} {
+		before := len(p.getSent())
+		e.ReceiveMessage(p, &Message{Platform: "test", SessionKey: step.key, MessageID: fmt.Sprintf("request-%d", i), UserID: "owner", Content: fmt.Sprintf("send %d images", step.count), ReplyCtx: step.ctx})
+		env.waitFor("agent response", 2*time.Second, func() bool { return len(p.getSent()) > before && !e.sessions.GetOrCreateActive(step.key).Busy() })
+		groupBefore := len(p.groups)
+		if err := e.SendToSessionWithAttachments(step.key, "", galleryTestImages(step.count), nil, nil, false); err != nil {
+			t.Fatal(err)
+		}
+		if step.count == 1 {
+			if len(p.images) != 1 {
+				t.Fatal("single image was not delivered")
+			}
+			continue
+		}
+		visible := p.getSent()
+		if visible[len(visible)-2] != "gallery:5" || visible[len(visible)-1] != fmt.Sprintf("gallery:%d", step.count-5) {
+			t.Fatalf("wrong visible gallery messages: %v", visible)
+		}
+		for _, ctx := range p.contexts[groupBefore:] {
+			if ctx != step.ctx {
+				t.Fatalf("gallery escaped target topic: %v", ctx)
+			}
+		}
+	}
+}
+
 // Opening, changing, and reopening reasoning controls must stay in the
 // workspace selected by the platform session, including card callbacks.
 func TestCUJ_R1_ReasoningCardsPreserveWorkspaceIsolation(t *testing.T) {
@@ -3737,4 +3777,39 @@ func TestCUJ_B16_MissingWorkspaceCanReturnToSavedTask(t *testing.T) {
 	if got := send("/history 10"); !strings.Contains(got, "original task details") {
 		t.Fatalf("recovery lost saved history: %q", got)
 	}
+}
+
+func TestCUJ_A25_BusySteerRejectedImageFallsBackOnce(t *testing.T) {
+	env := newBusySteerCUJEnv(t, "")
+	env.send("original task")
+	env.input("original task")
+	env.awaitSteerReady()
+	images := []ImageAttachment{{FileName: "unknown.png", Data: []byte("image")}}
+	files := []FileAttachment{{FileName: "notes.txt", Data: []byte("notes")}}
+	env.sendMedia("keep this explanation", images, files, nil)
+	assertBusySteerCUJMedia(t, env.steer("keep this explanation"), images, files)
+	env.s.ackErr <- &SteerNotAcceptedError{Err: fmt.Errorf("invalid image metadata")}
+	env.visible(env.e.i18n.T(MsgSteerFallbackQueue))
+	env.assertNoOrdinaryInput()
+	env.finish("original task answer")
+	assertBusySteerCUJMedia(t, env.input("keep this explanation"), images, files)
+	env.finish("explanation answer")
+	env.wait("queued explanation completed", func() bool {
+		return !env.e.sessions.GetOrCreateActive("test:steer-user").Busy()
+	})
+	env.send("next task")
+	env.input("next task")
+	env.finish("next task answer")
+	env.wait("next task completed", func() bool {
+		return !env.e.sessions.GetOrCreateActive("test:steer-user").Busy()
+	})
+	env.send("/history")
+	env.visible("📜 History")
+	for _, reply := range env.p.getSent() {
+		if strings.Contains(reply, "📜 History") && strings.Count(reply, "keep this explanation") != 1 {
+			t.Fatalf("queued explanation must appear once in history: %s", reply)
+		}
+	}
+	env.assertNoOrdinaryInput()
+	env.assertNoNativeSteer()
 }

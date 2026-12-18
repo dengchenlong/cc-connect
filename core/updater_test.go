@@ -85,3 +85,19 @@ func TestNormalizeVersion(t *testing.T) {
 		}
 	}
 }
+
+// The updater must target this fork's releases. Upstream releases do not carry
+// fork-only fixes, and upstream's Gitee mirror lagged behind GitHub, so a
+// zh-locale /upgrade used to download an older build than GitHub's latest.
+func TestUpdateSourceIsThisFork(t *testing.T) {
+	const wantRepo = "dengchenlong/cc-connect"
+	if updateRepository != wantRepo {
+		t.Fatalf("updateRepository = %q, want %q", updateRepository, wantRepo)
+	}
+	if got := githubReleasesAPI; got != "https://api.github.com/repos/"+wantRepo+"/releases" {
+		t.Errorf("githubReleasesAPI = %q", got)
+	}
+	if got := githubDownload; got != "https://github.com/"+wantRepo+"/releases/download" {
+		t.Errorf("githubDownload = %q", got)
+	}
+}

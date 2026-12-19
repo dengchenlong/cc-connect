@@ -1335,6 +1335,7 @@ func (sm *SessionManager) saveLocked() {
 			HistoryBootstrapPending:       s.HistoryBootstrapPending,
 			LastAgentPrompt:               s.LastAgentPrompt,
 			LastAgentPromptHadAttachments: s.LastAgentPromptHadAttachments,
+			ActiveProvider:                s.ActiveProvider,
 			History:                       append([]HistoryEntry(nil), s.History...),
 			CreatedAt:                     s.CreatedAt,
 			UpdatedAt:                     s.UpdatedAt,

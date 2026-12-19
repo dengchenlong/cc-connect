@@ -15746,19 +15746,21 @@ func (e *Engine) switchProviderOnAgent(agent Agent, sessions *SessionManager, na
 	return true
 }
 
-func (e *Engine) switchProviderCardAction(provName string) bool {
-	switcher, ok := e.agent.(ProviderSwitcher)
+func (e *Engine) switchProviderCardAction(agent Agent, sessions *SessionManager, provName string) bool {
+	switcher, ok := agent.(ProviderSwitcher)
 	if !ok {
 		return false
 	}
-	e.modelMu.Lock()
-	defer e.modelMu.Unlock()
+	if e.isPrimaryAgent(agent) {
+		e.modelMu.Lock()
+		defer e.modelMu.Unlock()
+	}
 
 	if !switcher.SetActiveProvider(provName) {
 		return false
 	}
 	if provName != "" {
-		if msw, ok := e.agent.(ModelSwitcher); ok {
+		if msw, ok := agent.(ModelSwitcher); ok {
 			if active := switcher.GetActiveProvider(); active != nil {
 				msw.SetModel(active.Model)
 			} else {
@@ -15766,9 +15768,13 @@ func (e *Engine) switchProviderCardAction(provName string) bool {
 			}
 		}
 	}
-	e.runtimeConfigGen.Add(1)
-	e.markBusySessionsRestartAfterTurnLocked()
-	if e.providerSaveFunc != nil {
+	if e.isPrimaryAgent(agent) {
+		e.runtimeConfigGen.Add(1)
+		e.markBusySessionsRestartAfterTurnLocked()
+	}
+	// Only persist to global config when operating on the global agent; in
+	// workspace mode the provider state lives on the per-workspace agent.
+	if sessions == e.sessions && e.providerSaveFunc != nil {
 		if err := e.providerSaveFunc(provName); err != nil {
 			slog.Error("failed to save provider", "error", err)
 		}
@@ -15954,7 +15960,7 @@ func (e *Engine) cmdProvider(p Platform, msg *Message, args []string) {
 
 	if len(args) == 0 {
 		if supportsCards(p) {
-			e.replyWithCard(p, msg.ReplyCtx, e.renderProviderCard())
+			e.replyWithCard(p, msg.ReplyCtx, e.renderProviderCard(agent))
 			return
 		}
 
@@ -17548,7 +17554,8 @@ func (e *Engine) handleCardNavWithPlatform(source Platform, action, sessionKey, 
 	case "/history":
 		return e.renderHistoryCard(sessionKey)
 	case "/provider":
-		return e.renderProviderCard()
+		agent, _ := e.sessionContextForKey(sessionKey)
+		return e.renderProviderCard(agent)
 	case "/provider/add", "/provider/add-other", "/provider/add-cancel":
 		return e.renderProviderAddCard(sessionKey)
 	case "/cron":
@@ -17792,12 +17799,18 @@ func (e *Engine) executeCardAction(cmd, args, sessionKey string) {
 		if provName == "clear" {
 			provName = ""
 		}
-		if e.switchProviderCardAction(provName) {
+		agent, sessions := e.sessionContextForKey(sessionKey)
+		if e.switchProviderCardAction(agent, sessions, provName) {
 			e.cleanupInteractiveState(interactiveKey)
-			s := e.sessions.GetOrCreateActive(sessionKey)
+			s := sessions.GetOrCreateActive(sessionKey)
 			s.SetAgentSessionID("", "")
 			s.ClearHistory()
-			e.sessions.Save()
+			// Record the choice on the session so a rebuild (idle reaper or
+			// process restart) restores it via restoreActiveProviderFromSession,
+			// matching the text /provider path. Clearing writes "" so a stale
+			// provider cannot be re-applied on the next start.
+			s.SetActiveProvider(provName)
+			sessions.Save()
 		}
 
 	case "/provider/add":
@@ -18885,8 +18898,11 @@ func (e *Engine) renderHistoryCard(sessionKey string) *Card {
 		Build()
 }
 
-func (e *Engine) renderProviderCard() *Card {
-	providers, current, ok := e.providerSnapshot(e.agent)
+func (e *Engine) renderProviderCard(agent Agent) *Card {
+	if agent == nil {
+		agent = e.agent
+	}
+	providers, current, ok := e.providerSnapshot(agent)
 	if !ok {
 		return e.simpleCard(e.i18n.T(MsgCardTitleProvider), "indigo", e.i18n.T(MsgProviderNotSupported))
 	}

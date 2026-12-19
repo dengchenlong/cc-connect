@@ -2458,6 +2458,134 @@ func TestCUJ_F2_ModelSwitchLinkedToAgent(t *testing.T) {
 	t.Log("CUJ-F2: model switching is per-agent; covered by agent/*_test.go model tests")
 }
 
+// CUJ-F5 · Multi-workspace group chat: switching the provider/model in a bound
+// workspace must reach that workspace's conversation, and the /provider card
+// must describe the workspace agent (not the global one).
+//
+// Regression for the reported bug: in multi-workspace mode a group-chat
+// /provider switch updated state but the next conversation kept the old
+// provider — saveLocked dropped Session.ActiveProvider, and the /provider card
+// action/renderer read the global agent.
+func TestCUJ_F5_MultiWorkspaceGroupChatProviderSwitch(t *testing.T) {
+	const agentName = "cuj-f5-workspace-provider-agent"
+	RegisterAgent(agentName, func(opts map[string]any) (Agent, error) {
+		a := &cujProviderWorkDirAgent{
+			name: agentName,
+			stubProviderModelAgent: stubProviderModelAgent{
+				stubProviderAgent: stubProviderAgent{
+					providers: []ProviderConfig{
+						{Name: "openai", Model: "gpt-4.1-mini"},
+						{Name: "azure", Model: "gpt-4.1"},
+					},
+					active: "openai",
+				},
+			},
+		}
+		if wd, ok := opts["work_dir"].(string); ok {
+			a.workDir = wd
+		}
+		return a, nil
+	})
+
+	p := &userAwareCardJourneyPlatform{stubCardPlatform: stubCardPlatform{
+		stubPlatformEngine: stubPlatformEngine{n: "feishu"},
+	}}
+	global := &cujProviderWorkDirAgent{
+		name: agentName,
+		stubProviderModelAgent: stubProviderModelAgent{
+			stubProviderAgent: stubProviderAgent{
+				providers: []ProviderConfig{
+					{Name: "openai", Model: "gpt-4.1-mini"},
+					{Name: "azure", Model: "gpt-4.1"},
+				},
+				active: "openai",
+			},
+		},
+	}
+	e := NewEngine("test", global, []Platform{p},
+		filepath.Join(t.TempDir(), "sessions.json"), LangEnglish)
+	t.Cleanup(func() { _ = e.Stop() })
+	e.SetProjectStateStore(NewProjectStateStore(
+		filepath.Join(t.TempDir(), "projects", "test.state.json")))
+	e.SetMultiWorkspace(t.TempDir(), filepath.Join(t.TempDir(), "bindings.json"))
+	e.onPlatformReady(p)
+
+	wsDir := normalizeWorkspacePath(t.TempDir())
+	channelID := "oc_cuj_f5_group"
+	e.workspaceBindings.Bind("project:test", workspaceChannelKey("feishu", channelID), "f5-group", wsDir)
+	sessionKey := "feishu:" + channelID + ":ou_user1"
+
+	send := func(content string) {
+		p.clearSent()
+		e.ReceiveMessage(p, &Message{
+			SessionKey: sessionKey,
+			Platform:   "feishu",
+			MessageID:  fmt.Sprintf("cuj-f5-%d", time.Now().UnixNano()),
+			UserID:     "ou_user1",
+			UserName:   "user",
+			Content:    content,
+			ReplyCtx:   "ctx",
+		})
+		waitForPlatformSend(&p.stubPlatformEngine, 1, 3*time.Second)
+	}
+
+	// User action 1: the /provider card must show the workspace agent's provider.
+	card := p.navigation("nav:/provider", sessionKey, "ou_user1")
+	if card == nil || !strings.Contains(card.RenderText(), fmt.Sprintf(e.i18n.T(MsgProviderCurrent), "openai")) {
+		t.Fatalf("/provider card did not describe the workspace agent: %v", card)
+	}
+
+	// User action 2: click the azure option on that card.
+	p.navigation("act:/provider azure", sessionKey, "ou_user1")
+
+	// User action 3: a text switch then a conversation turn.
+	send("/provider switch azure")
+	send("hello")
+	if len(p.getSent()) == 0 {
+		t.Fatal("expected a reply for the conversation turn")
+	}
+
+	ws := e.workspacePool.Get(wsDir)
+	if ws == nil {
+		t.Fatal("workspace agent was never created")
+	}
+	ws.mu.Lock()
+	wsAgent, _ := ws.agent.(*cujProviderWorkDirAgent)
+	ws.mu.Unlock()
+	if wsAgent == nil {
+		t.Fatal("workspace agent missing")
+	}
+	if got := wsAgent.GetActiveProvider(); got == nil || got.Name != "azure" {
+		t.Fatalf("workspace agent provider = %v, want azure", got)
+	}
+	if got := global.GetActiveProvider(); got != nil && got.Name == "azure" {
+		t.Fatalf("global agent provider = %v; the card action leaked out of the workspace", got)
+	}
+}
+
+// cujProviderWorkDirAgent is a provider+model-capable workspace agent that also
+// reports its work dir, so the multi-workspace engine can key overrides by it.
+type cujProviderWorkDirAgent struct {
+	stubProviderModelAgent
+	name    string
+	workDir string
+}
+
+func (a *cujProviderWorkDirAgent) Name() string {
+	if a.name != "" {
+		return a.name
+	}
+	return a.stubProviderModelAgent.Name()
+}
+
+func (a *cujProviderWorkDirAgent) GetWorkDir() string { return a.workDir }
+
+// StartSession returns a session that emits a result, so a conversation turn
+// produces a user-visible reply (the base stub's session never emits).
+func (a *cujProviderWorkDirAgent) StartSession(_ context.Context, _ string) (AgentSession, error) {
+	return newResultAgentSession("ok"), nil
+}
+
 // CUJ-F3 · /lang switches i18n locale; next reply uses new language.
 func TestCUJ_F3_LangSwitchChangesReplyLanguage(t *testing.T) {
 	env := newCUJEnv(t)

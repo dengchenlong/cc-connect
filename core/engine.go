@@ -17805,6 +17805,11 @@ func (e *Engine) executeCardAction(cmd, args, sessionKey string) {
 			s := sessions.GetOrCreateActive(sessionKey)
 			s.SetAgentSessionID("", "")
 			s.ClearHistory()
+			// Record the choice on the session so a rebuild (idle reaper or
+			// process restart) restores it via restoreActiveProviderFromSession,
+			// matching the text /provider path. Clearing writes "" so a stale
+			// provider cannot be re-applied on the next start.
+			s.SetActiveProvider(provName)
 			sessions.Save()
 		}
 

@@ -187,7 +187,7 @@ func newWSSwitchFixture(t *testing.T, agentName, channelID string) *wsSwitchFixt
 func (f *wsSwitchFixture) send(content string) {
 	f.t.Helper()
 	f.p.clearSent()
-	f.e.handleMessage(f.p, &Message{
+	f.e.ReceiveMessage(f.p, &Message{
 		SessionKey: f.sessionKey,
 		Platform:   "plain",
 		UserID:     "ou_user1",
@@ -195,6 +195,30 @@ func (f *wsSwitchFixture) send(content string) {
 		ReplyCtx:   "ctx",
 	})
 	waitForPlatformSend(f.p, 1, 3*time.Second)
+	f.flushSaves()
+}
+
+// flushSaves waits for any background session write to land. Turns may persist
+// via SaveAsync, so a test that reloads the store right after a reply would
+// otherwise race the writer. Version-agnostic: on a tree without async saves
+// this is a no-op.
+func (f *wsSwitchFixture) flushSaves() {
+	f.t.Helper()
+	flush := func(sm *SessionManager) {
+		if sm == nil {
+			return
+		}
+		if flusher, ok := any(sm).(interface{ FlushAsyncSave() }); ok {
+			flusher.FlushAsyncSave()
+		}
+	}
+	flush(f.e.sessions)
+	if ws := f.e.workspacePool.Get(f.normalized); ws != nil {
+		ws.mu.Lock()
+		sm := ws.sessions
+		ws.mu.Unlock()
+		flush(sm)
+	}
 }
 
 // workspaceAgent returns the live per-workspace agent, or nil.
@@ -305,6 +329,43 @@ func TestMultiWorkspace_ProviderCardShowsWorkspaceAgent(t *testing.T) {
 	}
 }
 
+// TestMultiWorkspace_ProviderCardSwitchSurvivesWorkspaceRebuild locks down the
+// card path's persistence: after act:/provider <name> switches the workspace
+// agent, the choice must be recorded on the workspace session so a rebuild (idle
+// reaper / restart) restores it instead of falling back to the global provider.
+func TestMultiWorkspace_ProviderCardSwitchSurvivesWorkspaceRebuild(t *testing.T) {
+	f := newWSSwitchFixture(t, "ws-card-reap-probe", "oc_card_reap")
+
+	// Card action needs a live workspace agent, as a prior turn would create.
+	if _, _, err := f.e.getOrCreateWorkspaceAgent(f.normalized); err != nil {
+		t.Fatalf("getOrCreateWorkspaceAgent: %v", err)
+	}
+	f.e.handleCardNavForUser("act:/provider azure", f.sessionKey, "ou_user1")
+
+	ws := f.e.workspacePool.Get(f.normalized)
+	if ws == nil {
+		t.Fatal("workspace state missing before rebuild")
+	}
+	f.e.interactiveMu.Lock()
+	for k, st := range f.e.interactiveStates {
+		if st != nil && st.workspaceDir == f.normalized {
+			delete(f.e.interactiveStates, k)
+		}
+	}
+	f.e.interactiveMu.Unlock()
+	f.flushSaves()
+	ws.mu.Lock()
+	ws.agent = nil
+	ws.sessions = nil
+	ws.mu.Unlock()
+
+	f.send("hello again")
+	start := f.waitForStart(1)
+	if start.Provider != "azure" {
+		t.Fatalf("after workspace rebuild, provider = %q, want azure", start.Provider)
+	}
+}
+
 // TestMultiWorkspace_SwitchSurvivesWorkspaceRebuild locks down the
 // ActiveProvider persistence fix through the engine: when a workspace's agent
 // and session manager are dropped and rebuilt from disk — which is what the
@@ -330,6 +391,7 @@ func TestMultiWorkspace_SwitchSurvivesWorkspaceRebuild(t *testing.T) {
 		}
 	}
 	f.e.interactiveMu.Unlock()
+	f.flushSaves()
 	ws.mu.Lock()
 	ws.agent = nil
 	ws.sessions = nil
@@ -377,18 +439,18 @@ func TestMultiWorkspace_SwitchSurvivesRestart(t *testing.T) {
 	e1 := newEngine()
 	e1.workspaceBindings.Bind("project:test", channelID, "chan", normalized)
 	p.clearSent()
-	e1.handleMessage(p, &Message{SessionKey: sessionKey, Platform: "plain", UserID: "ou_user1",
+	e1.ReceiveMessage(p, &Message{SessionKey: sessionKey, Platform: "plain", UserID: "ou_user1",
 		Content: "/model switch gpt", ReplyCtx: "ctx"})
 	waitForPlatformSend(p, 1, 3*time.Second)
 	p.clearSent()
-	e1.handleMessage(p, &Message{SessionKey: sessionKey, Platform: "plain", UserID: "ou_user1",
+	e1.ReceiveMessage(p, &Message{SessionKey: sessionKey, Platform: "plain", UserID: "ou_user1",
 		Content: "/provider switch azure", ReplyCtx: "ctx"})
 	waitForPlatformSend(p, 1, 3*time.Second)
 
 	// Restart: a brand-new engine over the persisted state.
 	e2 := newEngine()
 	p.clearSent()
-	e2.handleMessage(p, &Message{SessionKey: sessionKey, Platform: "plain", UserID: "ou_user1",
+	e2.ReceiveMessage(p, &Message{SessionKey: sessionKey, Platform: "plain", UserID: "ou_user1",
 		Content: "hello after restart", ReplyCtx: "ctx"})
 	waitForPlatformSend(p, 1, 3*time.Second)
 

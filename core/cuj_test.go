@@ -2225,6 +2225,128 @@ func TestCUJ_C6_ModeSwitchAcknowledged(t *testing.T) {
 	}
 }
 
+// CUJ-C9 · Multi-workspace group chat: the /mode card must describe and switch
+// the workspace agent, not the global one.
+//
+// Regression for the reported bug: in multi-workspace mode the /mode card
+// action and renderer read the global agent/sessions, so the card was blind
+// to the workspace agent's mode and switching from it mutated the wrong agent
+// and the global session manager.
+func TestCUJ_C9_MultiWorkspaceGroupChatModeCard(t *testing.T) {
+	const agentName = "cuj-c9-workspace-mode-agent"
+	RegisterAgent(agentName, func(opts map[string]any) (Agent, error) {
+		return newWSModeCardAgent(agentName, opts), nil
+	})
+
+	p := &userAwareCardJourneyPlatform{stubCardPlatform: stubCardPlatform{
+		stubPlatformEngine: stubPlatformEngine{n: "feishu"},
+	}}
+	// The global agent stays Default; the workspace agent is set to YOLO, so
+	// the two are distinguishable on the user-visible card.
+	global := newWSModeCardAgent(agentName, map[string]any{})
+	e := NewEngine("test", global, []Platform{p},
+		filepath.Join(t.TempDir(), "sessions.json"), LangEnglish)
+	t.Cleanup(func() { _ = e.Stop() })
+	e.SetMultiWorkspace(t.TempDir(), filepath.Join(t.TempDir(), "bindings.json"))
+	e.onPlatformReady(p)
+
+	wsDir := normalizeWorkspacePath(t.TempDir())
+	channelID := "oc_cuj_c9_group"
+	e.workspaceBindings.Bind("project:test", workspaceChannelKey("feishu", channelID), "c9-group", wsDir)
+	sessionKey := "feishu:" + channelID + ":ou_user1"
+
+	if _, _, err := e.getOrCreateWorkspaceAgent(wsDir); err != nil {
+		t.Fatalf("getOrCreateWorkspaceAgent: %v", err)
+	}
+	ws := e.workspacePool.Get(wsDir)
+	ws.mu.Lock()
+	wsAgent, _ := ws.agent.(*wsModeCardAgent)
+	ws.mu.Unlock()
+	if wsAgent == nil {
+		t.Fatal("workspace agent missing")
+	}
+	wsAgent.SetMode("yolo")
+
+	send := func(id, content string) {
+		p.clearSent()
+		e.ReceiveMessage(p, &Message{
+			SessionKey: sessionKey,
+			Platform:   "feishu",
+			MessageID:  id,
+			UserID:     "ou_user1",
+			UserName:   "user",
+			Content:    content,
+			ReplyCtx:   "ctx",
+		})
+		waitForPlatformSend(&p.stubPlatformEngine, 1, 3*time.Second)
+	}
+
+	// User action 1: the user types /mode. The card must show the workspace
+	// agent's YOLO as current, not the global agent's Default.
+	p.clearSent()
+	p.repliedCards = nil
+	e.ReceiveMessage(p, &Message{
+		SessionKey: sessionKey, Platform: "feishu", MessageID: "cuj-c9-1",
+		UserID: "ou_user1", UserName: "user", Content: "/mode", ReplyCtx: "ctx",
+	})
+	waitForCardReply(t, p, func(text string) bool {
+		return strings.Contains(text, "▶ **YOLO**")
+	})
+
+	// User action 2: the user clicks the card's Default option. The text
+	// acknowledgement must arrive and the workspace agent must change mode,
+	// while the global agent stays as it was.
+	if card := p.navigation("act:/mode default", sessionKey, "ou_user1"); card == nil {
+		t.Fatal("act:/mode card action returned no card")
+	}
+	if got := wsAgent.GetMode(); got != "default" {
+		t.Fatalf("workspace agent mode = %q, want default", got)
+	}
+	if got := global.GetMode(); got != "default" {
+		t.Fatalf("global agent mode = %q, want default", got)
+	}
+
+	// User action 3: the user switches back to YOLO via the card. The workspace
+	// agent follows while the global agent is untouched.
+	if card := p.navigation("act:/mode yolo", sessionKey, "ou_user1"); card == nil {
+		t.Fatal("act:/mode yolo returned no card")
+	}
+	if got := wsAgent.GetMode(); got != "yolo" {
+		t.Fatalf("workspace agent mode = %q, want yolo", got)
+	}
+	if got := global.GetMode(); got != "default" {
+		t.Fatalf("global agent mode = %q, want default", got)
+	}
+
+	// User action 4: the text path still acknowledges the mode change to the
+	// user (sanity check the existing text command is unaffected).
+	send("cuj-c9-4", "/mode default")
+	if got := wsAgent.GetMode(); got != "default" {
+		t.Fatalf("after text /mode default, workspace agent mode = %q, want default", got)
+	}
+}
+
+// waitForCardReply polls the platform's replied cards until one satisfies
+// match, failing the test if none arrives in time.
+func waitForCardReply(t *testing.T, p *userAwareCardJourneyPlatform, match func(string) bool) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		p.mu.Lock()
+		cards := append([]*Card(nil), p.repliedCards...)
+		p.mu.Unlock()
+		for _, c := range cards {
+			if c != nil && match(c.RenderText()) {
+				return
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for a matching card reply (got %d cards)", len(cards))
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 // ===========================================================================
 // SPRINT 2 · D organization (security & permissions)
 // ===========================================================================

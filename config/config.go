@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -541,11 +542,17 @@ type ReferenceConfig struct {
 }
 
 // ProjectConfig binds one agent (with a specific work_dir) to one or more platforms.
+type PermissionReviewConfig struct {
+	Approvers   []string `toml:"approvers"`
+	TimeoutSecs int      `toml:"timeout_secs"`
+}
+
 type ProjectConfig struct {
-	Name    string `toml:"name"`
-	Mode    string `toml:"mode,omitempty"`     // "" or "multi-workspace"
-	BaseDir string `toml:"base_dir,omitempty"` // parent dir for workspaces
-	SkipGit *bool  `toml:"skip_git,omitempty"`
+	PermissionReview *PermissionReviewConfig `toml:"permission_review,omitempty"`
+	Name             string                  `toml:"name"`
+	Mode             string                  `toml:"mode,omitempty"`     // "" or "multi-workspace"
+	BaseDir          string                  `toml:"base_dir,omitempty"` // parent dir for workspaces
+	SkipGit          *bool                   `toml:"skip_git,omitempty"`
 	// WorkspaceInitAllowLocalPaths allows /workspace init and the conversational
 	// init flow to bind existing local directories. Default false keeps init
 	// limited to git URLs; use /workspace bind or /workspace route for explicit
@@ -560,6 +567,19 @@ type ProjectConfig struct {
 	// the current session has been inactive for the specified number of minutes.
 	// 0 or nil disables the behavior.
 	ResetOnIdleMins *int `toml:"reset_on_idle_mins,omitempty"`
+	// ModelScope controls what `/model switch` changes. "global" (default,
+	// also used when empty) switches the agent's model for the current and
+	// all future sessions. "session" pins the model to the current session
+	// only; other sessions keep their model and new sessions start with the
+	// configured default model. "session" requires an agent that supports
+	// per-session model overrides (claudecode, codex, opencode).
+	ModelScope string `toml:"model_scope,omitempty"`
+
+	// AutoNameSessions names new sessions after the chat and sender of their
+	// first message (e.g. "Team chat · Alice" in a group, "Alice" in a direct
+	// chat) instead of leaving them unnamed. Explicit /new, /name and /switch
+	// names always win. Default false.
+	AutoNameSessions bool `toml:"auto_name_sessions,omitempty"`
 	// AgentSessionIdleTimeoutMins 在指定分钟数后关闭空闲的 live agent 进程，
 	// 同时保留已保存的 session ID，便于下一条消息继续恢复。0 或 nil 表示禁用。
 	AgentSessionIdleTimeoutMins *int `toml:"agent_session_idle_timeout_mins,omitempty"`
@@ -1208,10 +1228,26 @@ func (c *Config) validateInternal(permissive bool) error {
 		if proj.AgentSessionIdleTimeoutMins != nil && *proj.AgentSessionIdleTimeoutMins < 0 {
 			return fmt.Errorf("config: %s.agent_session_idle_timeout_mins must be >= 0", prefix)
 		}
+		switch strings.ToLower(strings.TrimSpace(proj.ModelScope)) {
+		case "", "global", "session":
+		default:
+			return fmt.Errorf("config: %s.model_scope must be \"global\" or \"session\", got %q", prefix, proj.ModelScope)
+		}
 		switch strings.ToLower(strings.TrimSpace(proj.BusyMessageMode)) {
 		case "", "queue", "steer":
 		default:
 			return fmt.Errorf("config: %s.busy_message_mode must be \"queue\" or \"steer\" (got %q)", prefix, proj.BusyMessageMode)
+		}
+		if policy := proj.PermissionReview; policy != nil {
+			if policy.TimeoutSecs < 1 || policy.TimeoutSecs > 86400 || len(policy.Approvers) == 0 {
+				return fmt.Errorf("config: %s.permission_review requires approvers and timeout_secs between 1 and 86400", prefix)
+			}
+			for _, approver := range policy.Approvers {
+				platform, actor, ok := strings.Cut(approver, ":")
+				if !ok || platform == "" || actor == "" || strings.ContainsAny(approver, "* \t\n\r") {
+					return fmt.Errorf("config: %s.permission_review.approvers must contain explicit platform:user_id entries", prefix)
+				}
+			}
 		}
 		if err := validateRunAsUser(prefix, proj.RunAsUser); err != nil {
 			return err
@@ -3831,6 +3867,9 @@ func SaveProviderRefs(projectName string, refs []string) error {
 	return fmt.Errorf("project %q not found", projectName)
 }
 
+// ErrLastProject is returned when attempting to remove the only remaining project.
+var ErrLastProject = errors.New("cannot delete the last project; add another project first")
+
 // RemoveProject removes a project from the config file.
 func RemoveProject(projectName string) error {
 	configMu.Lock()
@@ -3841,10 +3880,10 @@ func RemoveProject(projectName string) error {
 	}
 	for i := range cfg.Projects {
 		if cfg.Projects[i].Name == projectName {
-			cfg.Projects = append(cfg.Projects[:i], cfg.Projects[i+1:]...)
-			if len(cfg.Projects) == 0 {
-				cfg.Projects = nil
+			if len(cfg.Projects) <= 1 {
+				return ErrLastProject
 			}
+			cfg.Projects = append(cfg.Projects[:i], cfg.Projects[i+1:]...)
 			return saveDocumentPatch(data, cfg, func(raw string) (string, error) {
 				return removeProjectBlock(raw, i)
 			})

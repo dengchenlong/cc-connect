@@ -98,7 +98,10 @@ jobs:
           gh release create "$TAG" dist/* --title "$TAG" --generate-notes --verify-tag $PRE
 
       - name: Mirror release to Gitee
-        # Optional: skipped when the GITEE_TOKEN secret is not configured.
+        # Optional best-effort mirror: GitHub publish above is authoritative.
+        # Skipped when the GITEE_TOKEN secret is not configured, and an
+        # unreachable/slow Gitee never fails the release.
+        continue-on-error: true
         env:
           GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
         run: |
@@ -125,7 +128,10 @@ jobs:
               -d "prerelease=$PRE_FLAG" \
               -d "target_commitish=main" | jq -r '.id // empty')
           fi
-          [ -n "$RELEASE_ID" ] || { echo "::error::Gitee release create failed"; exit 1; }
+          if [ -z "$RELEASE_ID" ]; then
+            echo "::warning::Gitee release create failed; skipping Gitee mirror."
+            exit 0
+          fi
 
           EXISTING=$(curl -s --max-time 60 "$API/tags/$TAG" | jq -r '.assets[].name')
           # Mirror only the archives and checksums: Gitee stalls on uploads of
@@ -139,12 +145,12 @@ jobs:
               continue
             fi
             echo "Uploading $name to Gitee..."
-            resp=$(curl -s --max-time 300 -X POST "$API/$RELEASE_ID/attach_files" \
+            resp=$(curl -s --max-time 180 -X POST "$API/$RELEASE_ID/attach_files" \
               -F "access_token=$GITEE_TOKEN" \
-              -F "file=@$f")
+              -F "file=@$f" || true)
             if ! printf '%s' "$resp" | jq -e '.name' > /dev/null 2>&1; then
-              echo "::error::Gitee upload failed for $name: $resp"
-              exit 1
+              echo "::warning::Gitee upload failed for $name: $resp"
+              continue
             fi
           done
-          echo "Gitee release $TAG synced (id=$RELEASE_ID)"
+          echo "Gitee mirror for $TAG finished (id=$RELEASE_ID)"

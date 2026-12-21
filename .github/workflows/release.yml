@@ -114,10 +114,10 @@ jobs:
           case "$TAG" in *-*) ;; *) PRE_FLAG=false ;; esac
 
           # Reuse an existing release for this tag, or create a new one.
-          RELEASE_ID=$(curl -s "$API/tags/$TAG" | jq -r '.id // empty')
+          RELEASE_ID=$(curl -s --max-time 60 "$API/tags/$TAG" | jq -r '.id // empty')
           if [ -z "$RELEASE_ID" ]; then
             BODY="${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY}/releases/tag/$TAG"
-            RELEASE_ID=$(curl -s -X POST "$API" \
+            RELEASE_ID=$(curl -s --max-time 60 -X POST "$API" \
               -d "access_token=$GITEE_TOKEN" \
               -d "tag_name=$TAG" \
               -d "name=$TAG" \
@@ -127,16 +127,24 @@ jobs:
           fi
           [ -n "$RELEASE_ID" ] || { echo "::error::Gitee release create failed"; exit 1; }
 
-          EXISTING=$(curl -s "$API/tags/$TAG" | jq -r '.assets[].name')
-          for f in dist/cc-connect-* dist/checksums.txt; do
+          EXISTING=$(curl -s --max-time 60 "$API/tags/$TAG" | jq -r '.assets[].name')
+          # Mirror only the archives and checksums: Gitee stalls on uploads of
+          # the bare, extensionless binaries (and the updater downloads the
+          # archives anyway).
+          for f in dist/cc-connect-*.zip dist/cc-connect-*.tar.gz dist/checksums.txt; do
+            [ -f "$f" ] || continue
             name=$(basename "$f")
             if printf '%s\n' "$EXISTING" | grep -qx "$name"; then
               echo "Gitee asset already present: $name"
               continue
             fi
             echo "Uploading $name to Gitee..."
-            curl -sf -X POST "$API/$RELEASE_ID/attach_files" \
+            resp=$(curl -s --max-time 300 -X POST "$API/$RELEASE_ID/attach_files" \
               -F "access_token=$GITEE_TOKEN" \
-              -F "file=@$f" > /dev/null
+              -F "file=@$f")
+            if ! printf '%s' "$resp" | jq -e '.name' > /dev/null 2>&1; then
+              echo "::error::Gitee upload failed for $name: $resp"
+              exit 1
+            fi
           done
           echo "Gitee release $TAG synced (id=$RELEASE_ID)"

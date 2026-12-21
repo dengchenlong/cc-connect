@@ -235,10 +235,7 @@ func replaceBinary(newBinary []byte) error {
 	if err != nil {
 		return fmt.Errorf("get executable path: %w", err)
 	}
-	execPath, err = filepath.EvalSymlinks(execPath)
-	if err != nil {
-		return fmt.Errorf("resolve symlinks: %w", err)
-	}
+	execPath = resolveExecutablePath(execPath)
 
 	dir := filepath.Dir(execPath)
 	tmpFile, err := os.CreateTemp(dir, "cc-connect-update-*")
@@ -351,4 +348,18 @@ func semverCompare(a, b string) int {
 		}
 	}
 	return 0
+}
+
+// resolveExecutablePath resolves symlinks in path so the update replaces the
+// real binary rather than a link pointing at it. If resolution fails, path is
+// returned unchanged: on Windows a junction in an ancestor (e.g. an npm prefix
+// linked to another drive) makes filepath.EvalSymlinks fail with "The system
+// cannot find the path specified" even though the path itself is usable.
+func resolveExecutablePath(path string) string {
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		slog.Warn("updater: resolve symlinks failed, using executable path as-is", "path", path, "error", err)
+		return path
+	}
+	return resolved
 }

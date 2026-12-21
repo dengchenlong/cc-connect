@@ -1,6 +1,10 @@
 package core
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
 
 func TestSemverCompare(t *testing.T) {
 	tests := []struct {
@@ -23,7 +27,7 @@ func TestSemverCompare(t *testing.T) {
 		{"v1.0.0-beta.1", "v1.0.0-beta.1", 0},
 
 		// different pre-release prefixes
-		{"v1.0.0-rc.1", "v1.0.0-beta.1", 1},  // "rc" > "beta" lexicographically
+		{"v1.0.0-rc.1", "v1.0.0-beta.1", 1}, // "rc" > "beta" lexicographically
 		{"v1.0.0-alpha.1", "v1.0.0-beta.1", -1},
 
 		// without 'v' prefix
@@ -114,5 +118,25 @@ func TestGiteeDownloadFallbackIsThisFork(t *testing.T) {
 	// make the updater pick an older release.
 	if got := githubReleasesAPI; got != "https://api.github.com/repos/dengchenlong/cc-connect/releases" {
 		t.Errorf("githubReleasesAPI = %q", got)
+	}
+}
+
+// On Windows a junction in an executable's ancestor path (e.g. an npm prefix
+// linked to another drive) makes filepath.EvalSymlinks fail even though the
+// path is usable. The update must fall back to the original path instead of
+// aborting with "resolve symlinks: The system cannot find the path specified".
+func TestResolveExecutablePathFallsBackOnError(t *testing.T) {
+	dir := t.TempDir()
+	missing := filepath.Join(dir, "does-not-exist", "cc-connect.exe")
+	if got := resolveExecutablePath(missing); got != missing {
+		t.Errorf("resolveExecutablePath(%q) = %q, want original path", missing, got)
+	}
+
+	real := filepath.Join(dir, "cc-connect.exe")
+	if err := os.WriteFile(real, []byte("x"), 0o755); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if got := resolveExecutablePath(real); got != real {
+		t.Errorf("resolveExecutablePath(%q) = %q, want %q", real, got, real)
 	}
 }

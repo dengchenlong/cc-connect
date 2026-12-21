@@ -23,10 +23,15 @@ import (
 // releases do not have yet.
 const updateRepository = "dengchenlong/cc-connect"
 
+// giteeRepository is the Gitee mirror of this fork, used as a download
+// fallback only. Release discovery always uses GitHub.
+const giteeRepository = "deng_chenlong/cc-connect"
+
 const (
-	githubRepo   = updateRepository
-	githubAllAPI = "https://api.github.com/repos/" + githubRepo + "/releases"
-	downloadBase = "https://github.com/" + githubRepo + "/releases/download"
+	githubRepo        = updateRepository
+	githubAllAPI      = "https://api.github.com/repos/" + githubRepo + "/releases"
+	downloadBase      = "https://github.com/" + githubRepo + "/releases/download"
+	giteeDownloadBase = "https://gitee.com/" + giteeRepository + "/releases/download"
 )
 
 // cachedLatestVersion 缓存最新版本信息，避免频繁请求API
@@ -130,22 +135,29 @@ func runUpdate() {
 	}
 	fmt.Printf("New version available: %s → %s\n", version, label)
 
-	// Try archive format first (tar.gz/zip), then bare binary as fallback
+	// Try archive format first (GitHub then Gitee fallback), then bare binary.
 	archiveAsset := archiveAssetName(latest)
-	archiveURL := fmt.Sprintf("%s/%s/%s", downloadBase, latest, archiveAsset)
+	var tmpFile string
+	needExtract := false
+	for _, url := range releaseDownloadURLs(latest, archiveAsset) {
+		fmt.Printf("Downloading %s ...\n", url)
+		tmpFile, err = downloadToTemp(url)
+		if err == nil {
+			needExtract = true
+			break
+		}
+	}
 
-	fmt.Printf("Downloading %s ...\n", archiveURL)
-
-	tmpFile, err := downloadToTemp(archiveURL)
-	needExtract := err == nil
-
-	if err != nil {
+	if !needExtract {
 		// Fallback: try bare binary format (older releases)
 		binaryAsset := binaryAssetName(latest)
-		binaryURL := fmt.Sprintf("%s/%s/%s", downloadBase, latest, binaryAsset)
-		fmt.Printf("Archive not found, trying bare binary %s ...\n", binaryURL)
-
-		tmpFile, err = downloadToTemp(binaryURL)
+		for _, url := range releaseDownloadURLs(latest, binaryAsset) {
+			fmt.Printf("Archive not found, trying bare binary %s ...\n", url)
+			tmpFile, err = downloadToTemp(url)
+			if err == nil {
+				break
+			}
+		}
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Download failed: %v\n", err)
 			os.Exit(1)
@@ -260,6 +272,15 @@ func pickStableRelease(releases []githubRelease) *githubRelease {
 		return &releases[i]
 	}
 	return nil
+}
+
+// releaseDownloadURLs returns the download candidates for a release asset:
+// GitHub first, the Gitee mirror as fallback.
+func releaseDownloadURLs(tag, asset string) []string {
+	return []string{
+		fmt.Sprintf("%s/%s/%s", downloadBase, tag, asset),
+		fmt.Sprintf("%s/%s/%s", giteeDownloadBase, tag, asset),
+	}
 }
 
 func binaryAssetName(tag string) string {

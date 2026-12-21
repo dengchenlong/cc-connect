@@ -101,3 +101,18 @@ func TestUpdateSourceIsThisFork(t *testing.T) {
 		t.Errorf("githubDownload = %q", got)
 	}
 }
+
+func TestGiteeDownloadFallbackIsThisFork(t *testing.T) {
+	const wantRepo = "deng_chenlong/cc-connect"
+	if giteeRepository != wantRepo {
+		t.Fatalf("giteeRepository = %q, want %q", giteeRepository, wantRepo)
+	}
+	if got := giteeDownload; got != "https://gitee.com/"+wantRepo+"/releases/download" {
+		t.Errorf("giteeDownload = %q", got)
+	}
+	// Version discovery must stay on GitHub so a lagging Gitee mirror cannot
+	// make the updater pick an older release.
+	if got := githubReleasesAPI; got != "https://api.github.com/repos/dengchenlong/cc-connect/releases" {
+		t.Errorf("githubReleasesAPI = %q", got)
+	}
+}

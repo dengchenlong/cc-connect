@@ -194,3 +194,16 @@ func TestPickStableRelease(t *testing.T) {
 		t.Errorf("pickStableRelease(nil) = %+v, want nil", got)
 	}
 }
+
+func TestReleaseDownloadURLsGitHubThenGitee(t *testing.T) {
+	urls := releaseDownloadURLs("v1.0.0", "cc-connect-v1.0.0-windows-amd64.zip")
+	if len(urls) != 2 {
+		t.Fatalf("got %d urls, want 2: %v", len(urls), urls)
+	}
+	if urls[0] != "https://github.com/dengchenlong/cc-connect/releases/download/v1.0.0/cc-connect-v1.0.0-windows-amd64.zip" {
+		t.Errorf("primary URL = %q", urls[0])
+	}
+	if urls[1] != "https://gitee.com/deng_chenlong/cc-connect/releases/download/v1.0.0/cc-connect-v1.0.0-windows-amd64.zip" {
+		t.Errorf("fallback URL = %q", urls[1])
+	}
+}

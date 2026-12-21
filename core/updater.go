@@ -25,9 +25,15 @@ import (
 // mirror lagged behind GitHub (it served an older release to zh users).
 const updateRepository = "dengchenlong/cc-connect"
 
+// giteeRepository is the Gitee mirror of this fork. It is used as a download
+// fallback only: version checks always go to GitHub so a lagging mirror can
+// never make the updater pick an older release.
+const giteeRepository = "deng_chenlong/cc-connect"
+
 const (
 	githubReleasesAPI = "https://api.github.com/repos/" + updateRepository + "/releases"
 	githubDownload    = "https://github.com/" + updateRepository + "/releases/download"
+	giteeDownload     = "https://gitee.com/" + giteeRepository + "/releases/download"
 )
 
 type ReleaseInfo struct {
@@ -118,15 +124,27 @@ func SelfUpdate(tag string) error {
 	}
 	filename := fmt.Sprintf("cc-connect-%s-%s-%s%s", tag, goos, goarch, ext)
 
-	url := fmt.Sprintf("%s/%s/%s", githubDownload, tag, filename)
+	urls := []string{
+		fmt.Sprintf("%s/%s/%s", githubDownload, tag, filename),
+		fmt.Sprintf("%s/%s/%s", giteeDownload, tag, filename),
+	}
 
-	slog.Info("updater: downloading", "url", url)
-	data, err := downloadFile(url)
-	if err != nil {
-		return fmt.Errorf("download failed: %w", err)
+	var data []byte
+	var lastErr error
+	for _, url := range urls {
+		slog.Info("updater: downloading", "url", url)
+		data, lastErr = downloadFile(url)
+		if lastErr == nil {
+			break
+		}
+		slog.Debug("updater: download failed, trying next", "error", lastErr)
+	}
+	if lastErr != nil {
+		return fmt.Errorf("download failed: %w", lastErr)
 	}
 
 	var binary []byte
+	var err error
 	if goos == "windows" {
 		binary, err = extractBinaryFromZip(data)
 	} else {

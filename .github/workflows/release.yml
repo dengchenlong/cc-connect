@@ -96,3 +96,47 @@ jobs:
           PRE=""
           case "$TAG" in *-*) PRE="--prerelease" ;; esac
           gh release create "$TAG" dist/* --title "$TAG" --generate-notes --verify-tag $PRE
+
+      - name: Mirror release to Gitee
+        # Optional: skipped when the GITEE_TOKEN secret is not configured.
+        env:
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${GITEE_TOKEN:-}" ]; then
+            echo "GITEE_TOKEN secret not configured; skipping Gitee mirror."
+            exit 0
+          fi
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          REPO="deng_chenlong/cc-connect"
+          API="https://gitee.com/api/v5/repos/$REPO/releases"
+          PRE_FLAG=true
+          case "$TAG" in *-*) ;; *) PRE_FLAG=false ;; esac
+
+          # Reuse an existing release for this tag, or create a new one.
+          RELEASE_ID=$(curl -s "$API/tags/$TAG" | jq -r '.id // empty')
+          if [ -z "$RELEASE_ID" ]; then
+            BODY="${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY}/releases/tag/$TAG"
+            RELEASE_ID=$(curl -s -X POST "$API" \
+              -d "access_token=$GITEE_TOKEN" \
+              -d "tag_name=$TAG" \
+              -d "name=$TAG" \
+              -d "body=$BODY" \
+              -d "prerelease=$PRE_FLAG" \
+              -d "target_commitish=main" | jq -r '.id // empty')
+          fi
+          [ -n "$RELEASE_ID" ] || { echo "::error::Gitee release create failed"; exit 1; }
+
+          EXISTING=$(curl -s "$API/tags/$TAG" | jq -r '.assets[].name')
+          for f in dist/cc-connect-* dist/checksums.txt; do
+            name=$(basename "$f")
+            if printf '%s\n' "$EXISTING" | grep -qx "$name"; then
+              echo "Gitee asset already present: $name"
+              continue
+            fi
+            echo "Uploading $name to Gitee..."
+            curl -sf -X POST "$API/$RELEASE_ID/attach_files" \
+              -F "access_token=$GITEE_TOKEN" \
+              -F "file=@$f" > /dev/null
+          done
+          echo "Gitee release $TAG synced (id=$RELEASE_ID)"

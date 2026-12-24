@@ -20069,6 +20069,16 @@ func (e *Engine) renderCronCard(sessionKey string, userID string) *Card {
 	}
 
 	jobs := e.cronScheduler.Store().ListBySessionKey(sessionKey)
+	// /cron 的卡片原本只显示绑定在“当前精确会话键”的任务。绑定在别的群、
+	// 或绑定在手机端 open_id / 另一个用户的会话键下的任务，在这里会像
+	// 不存在一样（空卡片）。现在先取当前会话的任务；一条都没有时，退回
+	// 展示本项目的全部任务，并在每条任务上标注它实际绑定的会话，避免
+	// “明明在跑、却在 /cron 里看不到”。
+	crossSession := false
+	if len(jobs) == 0 {
+		jobs = e.cronScheduler.Store().ListByProject(e.name)
+		crossSession = len(jobs) > 0
+	}
 	if len(jobs) == 0 {
 		return e.simpleCard(e.i18n.T(MsgCardTitleCron), "orange", e.i18n.T(MsgCronEmpty))
 	}
@@ -20078,6 +20088,9 @@ func (e *Engine) renderCronCard(sessionKey string, userID string) *Card {
 
 	cb := NewCard().Title(e.i18n.T(MsgCardTitleCron), "orange")
 	cb.Markdown(fmt.Sprintf(e.i18n.T(MsgCronListTitle), len(jobs)))
+	if crossSession {
+		cb.Note(e.i18n.T(MsgCronCrossSessionNote))
+	}
 
 	for _, j := range jobs {
 		status := "✅"
@@ -20103,6 +20116,9 @@ func (e *Engine) renderCronCard(sessionKey string, userID string) *Card {
 		var sb strings.Builder
 		sb.WriteString(fmt.Sprintf("%s %s\n", status, desc))
 		sb.WriteString(e.i18n.Tf(MsgCronIDLabel, j.ID))
+		if crossSession {
+			sb.WriteString(e.i18n.Tf(MsgCronBoundSession, j.SessionKey))
+		}
 		sb.WriteString(e.i18n.Tf(MsgCronScheduleLabel, human, j.CronExpr))
 		nextRun := e.cronScheduler.NextRun(j.ID).In(loc)
 		if !nextRun.IsZero() {

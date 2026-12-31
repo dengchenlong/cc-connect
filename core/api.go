@@ -391,6 +391,7 @@ type CronAddRequest struct {
 	Description string `json:"description"`
 	Silent      *bool  `json:"silent,omitempty"`
 	SessionMode string `json:"session_mode,omitempty"`
+	ShowInList  bool   `json:"show_in_list,omitempty"`
 	Mode        string `json:"mode,omitempty"`
 	TimeoutMins *int   `json:"timeout_mins,omitempty"`
 }
@@ -470,6 +471,7 @@ func (s *APIServer) handleCronAdd(w http.ResponseWriter, r *http.Request) {
 		Enabled:     true,
 		Silent:      req.Silent,
 		SessionMode: NormalizeCronSessionMode(req.SessionMode),
+		ShowInList:  req.ShowInList,
 		Mode:        req.Mode,
 		TimeoutMins: req.TimeoutMins,
 	}

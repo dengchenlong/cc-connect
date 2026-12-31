@@ -59,7 +59,7 @@ func closeCronResponseBody(body io.Closer) {
 func runCronAdd(args []string) {
 	var project, sessionKey, cronExpr, prompt, execCmd, desc, dataDir, sessionMode string
 	var timeoutMins *int
-	var silent bool
+	var silent, showInList bool
 
 	var positional []string
 	for i := 0; i < len(args); i++ {
@@ -116,6 +116,8 @@ func runCronAdd(args []string) {
 			}
 		case "--silent":
 			silent = true
+		case "--show-in-list":
+			showInList = true
 		case "--help", "-h":
 			printCronAddUsage()
 			return
@@ -168,6 +170,9 @@ func runCronAdd(args []string) {
 	}
 	if silent {
 		body["silent"] = true
+	}
+	if showInList {
+		body["show_in_list"] = true
 	}
 	if sessionMode != "" {
 		body["session_mode"] = sessionMode
@@ -569,7 +574,7 @@ func runCronEdit(args []string) {
 // regression test in cron_edit_test.go.
 func parseCronEditValue(field, valueStr string) (any, error) {
 	switch field {
-	case "enabled", "mute", "silent":
+	case "enabled", "mute", "silent", "show_in_list":
 		v, err := strconv.ParseBool(valueStr)
 		if err != nil {
 			return nil, fmt.Errorf("%s must be true or false", field)
@@ -629,6 +634,7 @@ Options:
       --session-mode <mode>  reuse (default) or new-per-run — fresh agent session each run
       --timeout-mins <n>     Max minutes to wait per run (0 = no limit; default 30 if omitted)
       --silent               Suppress cron start notification
+      --show-in-list         Keep completed new_per_run sessions visible in /list
       --data-dir <path>      Data directory (default: ~/.cc-connect)
   -h, --help                 Show this help
 
@@ -672,6 +678,7 @@ Editable Fields (bool: true/false):
   enabled       Enable or disable the task
   mute          Suppress all messages
   silent        Suppress start notification
+  show_in_list  Keep completed new_per_run sessions visible in /list
 
 Editable Fields (int: number):
   timeout_mins  Max minutes per run (0 = no limit)

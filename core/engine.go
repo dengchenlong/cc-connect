@@ -2209,11 +2209,14 @@ func (e *Engine) ExecuteCronJob(job *CronJob) error {
 		e.processInteractiveMessageWith(effectivePlatform, msg, session, agent, sessions, iKey, workspaceDir, runSessionKey, runSessionKey, lockGen)
 		e.cleanupInteractiveState(iKey)
 		// This one-off run is finished. Retain its transcript for audit and
-		// provider recovery, but remove it from the normal session picker.
-		session.mu.Lock()
-		session.HiddenFromList = true
-		session.mu.Unlock()
-		sessions.Save()
+		// provider recovery, but remove it from the normal session picker
+		// unless the job opted in to staying visible.
+		if !job.ShowInList {
+			session.mu.Lock()
+			session.HiddenFromList = true
+			session.mu.Unlock()
+			sessions.Save()
+		}
 		// Empty-response detection via session history delta: processInteractiveMessageWith
 		// always adds a "user" entry (prevHistLen+1), then an "assistant" entry on success
 		// (prevHistLen+2). This approach correctly detects empty responses across all

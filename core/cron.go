@@ -34,6 +34,7 @@ type CronJob struct {
 	Silent      *bool     `json:"silent,omitempty"`       // suppress start notification; nil = use global default
 	Mute        bool      `json:"mute,omitempty"`         // suppress ALL messages (start + result); job runs silently
 	SessionMode string    `json:"session_mode,omitempty"` // "" = use global default; "reuse" = share active session; "new_per_run" = fresh session each run
+	ShowInList  bool      `json:"show_in_list,omitempty"` // new_per_run only: keep the completed run visible in /list instead of hiding it
 	Mode        string    `json:"mode,omitempty"`         // permission mode override for this job; "" = use project default
 	TimeoutMins *int      `json:"timeout_mins,omitempty"` // nil = default 30m wait; 0 = no limit; >0 = minutes
 	CreatedAt   time.Time `json:"created_at"`
@@ -368,6 +369,11 @@ func updateJobField(job *CronJob, field string, value any) error {
 	case "session_mode":
 		if v, ok := value.(string); ok {
 			job.SessionMode = v
+			return nil
+		}
+	case "show_in_list":
+		if v, ok := value.(bool); ok {
+			job.ShowInList = v
 			return nil
 		}
 	case "mode":

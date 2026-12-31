@@ -27,6 +27,8 @@ func TestParseCronEditValue(t *testing.T) {
 		{"enabled true", "enabled", "true", true, false},
 		{"enabled false", "enabled", "false", false, false},
 		{"mute true", "mute", "true", true, false},
+		{"show_in_list true", "show_in_list", "true", true, false},
+		{"show_in_list false", "show_in_list", "false", false, false},
 		{"silent true (regression)", "silent", "true", true, false},
 		{"silent false (regression)", "silent", "false", false, false},
 		{"silent invalid", "silent", "yes please", nil, true},

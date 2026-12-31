@@ -938,6 +938,7 @@ Adds a cron job. Either `prompt` or `exec` must be provided, not both.
 | `description`| string  | no       | Human-readable label                           |
 | `silent`     | boolean | no       | Suppress start notification                   |
 | `session_mode` | string | no       | `reuse` (default) or `new_per_run` — new agent session each run |
+| `show_in_list` | boolean | no       | Keep completed `new_per_run` sessions visible in `/list` (default false) |
 | `timeout_mins` | int    | no       | Scheduler wait per run: omit = 30 min, `0` = no time limit |
 
 **Response:**
